@@ -1,0 +1,6 @@
+{
+  "name": "DEPO AIR EMKA",
+  "description": "Depo Air EMKA melayani isi ulang galon, dus gelas, dan botol untuk rumah, kantor, warung, sampai acara.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
