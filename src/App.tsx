@@ -51,7 +51,7 @@ import {
 import { ConfirmModal } from "./components/ConfirmModal";
 import { PriceEditModal } from "./components/PriceEditModal";
 import { DashboardView, type AppPage } from "./components/DashboardView";
-import { OrdersView } from "./components/OrdersView";
+import { OrdersView, type OrderPrefill } from "./components/OrdersView";
 import { CustomersView } from "./components/CustomersView";
 import { ProductsView } from "./components/ProductsView";
 import { FinanceView } from "./components/FinanceView";
@@ -87,6 +87,7 @@ type PendingAction =
         address: string;
         product: string;
         quantity: number;
+        freeGalons: number;
         unitPrice: number;
         note: string;
       };
@@ -118,7 +119,7 @@ export default function App() {
 
   const [currentPage, setCurrentPage] = useState<AppPage>("dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [prefillCustomer, setPrefillCustomer] = useState<Customer | null>(null);
+  const [prefillCustomer, setPrefillCustomer] = useState<OrderPrefill | null>(null);
 
   const [dbInfo, setDbInfo] = useState<SheetDatabaseInfo | null>(null);
   const [dbLoading, setDbLoading] = useState(false);
@@ -305,7 +306,9 @@ export default function App() {
           prev ? { ...prev, orders: [createdOrder, ...prev.orders] } : prev,
         );
         setOrderFormSuccess(
-          `Siap! Pesanan ${createdOrder.product} × ${createdOrder.quantity} atas nama ${createdOrder.name} sudah tersimpan di Google Sheet.`,
+          createdOrder.freeGalons > 0
+            ? `Siap! Pesanan ${createdOrder.name} (${createdOrder.quantity}× ${createdOrder.product} + ${createdOrder.freeGalons} Galon Gratis) sudah tersimpan di Google Sheet.`
+            : `Siap! Pesanan ${createdOrder.product} × ${createdOrder.quantity} atas nama ${createdOrder.name} sudah tersimpan di Google Sheet.`,
         );
       } else if (pendingAction.type === "update_status" && dbInfo) {
         const { order, nextStatus } = pendingAction;
@@ -500,19 +503,23 @@ export default function App() {
 
     if (pendingAction.type === "create_order") {
       const { input } = pendingAction;
+      const details = [
+        { label: "Nama", value: input.name },
+        { label: "Nomor HP", value: input.phone },
+        { label: "Produk", value: input.quantity > 0 ? `${input.product} × ${input.quantity}` : "Klaim Promo 10+1" },
+        ...(input.freeGalons > 0
+          ? [{ label: "Galon Gratis", value: `+${input.freeGalons} galon (Promo 10+1)` }]
+          : []),
+        { label: "Total Bayar", value: formatRupiah(input.unitPrice * input.quantity) },
+        { label: "Alamat", value: input.address },
+      ];
       return (
         <ConfirmModal
           open
           busy={confirmBusy}
           title="Simpan Pesanan ke Google Sheet?"
           description={`Pesanan baru akan ditambahkan ke tab "${dbInfo?.ordersSheetTitle ?? "Pesanan"}".`}
-          details={[
-            { label: "Nama", value: input.name },
-            { label: "Nomor HP", value: input.phone },
-            { label: "Produk", value: `${input.product} × ${input.quantity}` },
-            { label: "Total", value: formatRupiah(input.unitPrice * input.quantity) },
-            { label: "Alamat", value: input.address },
-          ]}
+          details={details}
           confirmLabel="Simpan Pesanan"
           onCancel={() => setPendingAction(null)}
           onConfirm={executePendingAction}
@@ -1148,8 +1155,8 @@ export default function App() {
               onAddCustomer={(input) => setPendingAction({ type: "add_customer", input })}
               onEditCustomer={(customer) => setPendingAction({ type: "update_customer", customer })}
               onDeleteCustomer={(customer) => setPendingAction({ type: "delete_customer", customer })}
-              onQuickOrder={(customer) => {
-                setPrefillCustomer(customer);
+              onQuickOrder={(prefill) => {
+                setPrefillCustomer(prefill);
                 handleNavigate("orders");
               }}
               onSetupMissingTabs={() => setPendingAction({ type: "sync_missing_tabs" })}

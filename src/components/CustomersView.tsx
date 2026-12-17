@@ -1,11 +1,18 @@
 import React, { useMemo, useState } from "react";
-import { Pencil, Plus, Search, ShoppingBag, Trash2, Users, X } from "lucide-react";
+import { Gift, Pencil, Plus, Search, ShoppingBag, Trash2, Users, X } from "lucide-react";
 import {
   CUSTOMER_CATEGORIES,
   formatRupiah,
   type Customer,
   type Order,
 } from "../lib/googleSheets";
+import {
+  computeAllCustomersLoyalty,
+  computeGlobalGalonStats,
+  getCustomerIdentityKey,
+  type CustomerLoyaltySummary,
+} from "../lib/loyalty";
+import type { OrderPrefill } from "./OrdersView";
 
 type CustomersViewProps = {
   customers: Customer[];
@@ -20,7 +27,7 @@ type CustomersViewProps = {
   }) => void;
   onEditCustomer: (customer: Customer) => void;
   onDeleteCustomer: (customer: Customer) => void;
-  onQuickOrder: (customer: Customer) => void;
+  onQuickOrder: (prefill: OrderPrefill) => void;
   onSetupMissingTabs: () => void;
 };
 
@@ -34,6 +41,8 @@ export function CustomersView({
   onQuickOrder,
   onSetupMissingTabs,
 }: CustomersViewProps) {
+  const [viewMode, setViewMode] = useState<"loyalty" | "registered">("loyalty");
+  const [onlyReadyFree, setOnlyReadyFree] = useState(false);
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<string>("Semua");
   const [modalMode, setModalMode] = useState<"closed" | "add" | "edit">("closed");
@@ -46,27 +55,42 @@ export function CustomersView({
   const [note, setNote] = useState("");
   const [formError, setFormError] = useState("");
 
-  const statsByCustomer = useMemo(() => {
-    const normalizePhone = (p: string) => p.replace(/[^0-9]/g, "");
-    const map = new Map<number, { count: number; totalSpent: number }>();
-    for (const c of customers) {
-      const cPhone = normalizePhone(c.phone);
-      const cName = c.name.trim().toLowerCase();
-      let count = 0;
-      let totalSpent = 0;
-      for (const o of orders) {
-        const oPhone = normalizePhone(o.phone);
-        const matchPhone = cPhone.length >= 6 && oPhone === cPhone;
-        const matchName = o.name.trim().toLowerCase() === cName;
-        if (matchPhone || matchName) {
-          count += 1;
-          totalSpent += o.total;
-        }
+  const allLoyalty = useMemo(
+    () => computeAllCustomersLoyalty(orders, customers),
+    [orders, customers],
+  );
+
+  const loyaltyByKey = useMemo(
+    () => new Map(allLoyalty.map((item) => [item.customerKey, item])),
+    [allLoyalty],
+  );
+
+  const globalGalon = useMemo(() => computeGlobalGalonStats(orders), [orders]);
+
+  const readyToClaimSummary = useMemo(() => {
+    let customerCount = 0;
+    let totalFreeAvailable = 0;
+    for (const item of allLoyalty) {
+      if (item.availableFreeGalons > 0) {
+        customerCount += 1;
+        totalFreeAvailable += item.availableFreeGalons;
       }
-      map.set(c.id, { count, totalSpent });
     }
-    return map;
-  }, [customers, orders]);
+    return { customerCount, totalFreeAvailable };
+  }, [allLoyalty]);
+
+  const filteredLoyalty = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return allLoyalty.filter((item) => {
+      if (onlyReadyFree && item.availableFreeGalons === 0) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.phone.toLowerCase().includes(q) ||
+        item.address.toLowerCase().includes(q)
+      );
+    });
+  }, [allLoyalty, onlyReadyFree, search]);
 
   const filteredCustomers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -81,11 +105,11 @@ export function CustomersView({
     });
   }, [customers, search, categoryFilter]);
 
-  function openAddModal() {
+  function openAddModal(prefill?: Partial<{ name: string; phone: string; address: string }>) {
     setEditingTarget(null);
-    setName("");
-    setPhone("");
-    setAddress("");
+    setName(prefill?.name ?? "");
+    setPhone(prefill?.phone ?? "");
+    setAddress(prefill?.address ?? "");
     setCategory(CUSTOMER_CATEGORIES[0]);
     setNote("");
     setFormError("");
@@ -140,6 +164,17 @@ export function CustomersView({
     setModalMode("closed");
   }
 
+  function triggerOrderFromLoyalty(item: CustomerLoyaltySummary, claimFreeOnly: boolean) {
+    onQuickOrder({
+      id: item.registeredCustomer?.id,
+      name: item.name,
+      phone: item.phone,
+      address: item.address,
+      note: item.registeredCustomer?.note,
+      claimFreeOnly,
+    });
+  }
+
   return (
     <div className="space-y-6">
       {!hasCustomersTab && (
@@ -164,39 +199,123 @@ export function CustomersView({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-extrabold tracking-tight text-slate-900">
-            Data Pelanggan
+            Pelanggan & Promo 10 Galon Gratis 1
           </h1>
           <p className="mt-1 text-sm text-slate-500 tabular-nums">
-            {customers.length} pelanggan terdaftar · Tersimpan di tab Pelanggan Google Sheet
+            Berlaku untuk seluruh pembeli · Akumulasi berulang 1–10 tanpa menghapus riwayat 1 Minggu, 1 Bulan, & 1 Tahun
           </p>
         </div>
         <button
           type="button"
-          onClick={openAddModal}
+          onClick={() => openAddModal()}
           className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-700 whitespace-nowrap shrink-0"
         >
           <Plus size={16} /> Tambah Pelanggan
         </button>
       </div>
 
-      {/* Table Card */}
+      {/* Promo & Galon Summary Strip */}
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <p className="text-xs font-semibold text-slate-500">Siap Klaim Galon Gratis</p>
+          <p className="font-display mt-2 text-2xl font-extrabold tabular-nums text-emerald-700">
+            {readyToClaimSummary.totalFreeAvailable} galon
+          </p>
+          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+            {readyToClaimSummary.customerCount} pelanggan mencapai kelipatan 10
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <p className="text-xs font-semibold text-slate-500">Galon 1 Minggu Terakhir</p>
+          <p className="font-display mt-2 text-2xl font-extrabold tabular-nums text-slate-900">
+            {globalGalon.week.paid + globalGalon.week.free} galon
+          </p>
+          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+            Beli {globalGalon.week.paid} · Gratis {globalGalon.week.free}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <p className="text-xs font-semibold text-slate-500">Galon Bulan Ini (1 Bulan)</p>
+          <p className="font-display mt-2 text-2xl font-extrabold tabular-nums text-slate-900">
+            {globalGalon.month.paid + globalGalon.month.free} galon
+          </p>
+          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+            Beli {globalGalon.month.paid} · Gratis {globalGalon.month.free}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <p className="text-xs font-semibold text-slate-500">Galon Tahun Ini (1 Tahun)</p>
+          <p className="font-display mt-2 text-2xl font-extrabold tabular-nums text-sky-700">
+            {globalGalon.year.paid + globalGalon.year.free} galon
+          </p>
+          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+            Beli {globalGalon.year.paid} · Gratis {globalGalon.year.free}
+          </p>
+        </div>
+      </div>
+
+      {/* Main Card */}
       <section className="rounded-xl border border-slate-200 bg-white">
-        <div className="flex flex-col gap-3 border-b border-slate-200 bg-slate-50/60 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="inline-flex flex-wrap gap-1 rounded-lg bg-slate-200/70 p-1">
-            {["Semua", ...CUSTOMER_CATEGORIES].map((cat) => (
+        <div className="flex flex-col gap-3 border-b border-slate-200 bg-slate-50/60 px-5 py-3.5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="inline-flex rounded-lg bg-slate-200/70 p-1">
               <button
-                key={cat}
                 type="button"
-                onClick={() => setCategoryFilter(cat)}
+                onClick={() => setViewMode("loyalty")}
                 className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
-                  categoryFilter === cat
+                  viewMode === "loyalty"
                     ? "bg-white text-slate-900 shadow-xs"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                {cat}
+                Akumulasi 10+1 & Riwayat ({allLoyalty.length})
               </button>
-            ))}
+              <button
+                type="button"
+                onClick={() => setViewMode("registered")}
+                className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                  viewMode === "registered"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Pelanggan Terdaftar ({customers.length})
+              </button>
+            </div>
+
+            {viewMode === "loyalty" && (
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={onlyReadyFree}
+                  onChange={(e) => setOnlyReadyFree(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded-sm accent-emerald-600"
+                />
+                Hanya yang siap gratis
+              </label>
+            )}
+
+            {viewMode === "registered" && (
+              <div className="inline-flex flex-wrap gap-1 rounded-lg bg-slate-200/70 p-1">
+                {["Semua", ...CUSTOMER_CATEGORIES].map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setCategoryFilter(cat)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
+                      categoryFilter === cat
+                        ? "bg-white text-slate-900 shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="relative">
@@ -210,11 +329,145 @@ export function CustomersView({
           </div>
         </div>
 
-        {filteredCustomers.length === 0 ? (
+        {viewMode === "loyalty" ? (
+          filteredLoyalty.length === 0 ? (
+            <div className="p-10 text-center">
+              <Gift size={26} className="mx-auto text-slate-400" />
+              <p className="mt-2.5 text-sm font-semibold text-slate-900">
+                Belum ada riwayat pembelian galon
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                Setiap pesanan galon otomatis dihitung ke akumulasi 10 Galon Gratis 1 untuk semua pelanggan.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[900px] text-left text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/40 text-xs font-semibold text-slate-500">
+                    <th className="px-5 py-3">Pelanggan</th>
+                    <th className="px-4 py-3">Siklus Promo (10+1)</th>
+                    <th className="px-3 py-3 text-right">1 Minggu</th>
+                    <th className="px-3 py-3 text-right">1 Bulan</th>
+                    <th className="px-3 py-3 text-right">1 Tahun</th>
+                    <th className="px-4 py-3 text-right">Total Riwayat</th>
+                    <th className="px-5 py-3 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {filteredLoyalty.map((item) => {
+                    const initial = item.name.trim().charAt(0).toUpperCase() || "P";
+                    const pct = Math.min(100, Math.round((item.cycleProgress / 10) * 100));
+                    return (
+                      <tr key={item.customerKey} className="hover:bg-slate-50/80">
+                        <td className="px-5 py-3.5">
+                          <div className="flex items-center gap-3">
+                            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-sky-50 text-xs font-bold text-sky-700">
+                              {initial}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="font-semibold text-slate-900">{item.name}</p>
+                                {!item.isRegistered && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openAddModal({
+                                        name: item.name,
+                                        phone: item.phone,
+                                        address: item.address,
+                                      })
+                                    }
+                                    className="text-[11px] font-semibold text-sky-600 hover:underline"
+                                    title="Simpan ke tab Pelanggan"
+                                  >
+                                    + Simpan
+                                  </button>
+                                )}
+                              </div>
+                              <p className="font-mono text-xs text-slate-500 tabular-nums">
+                                {item.phone || "Tanpa No. HP"}
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="px-4 py-3.5">
+                          <div className="w-44">
+                            <div className="flex items-center justify-between text-xs tabular-nums">
+                              <span className="font-bold text-slate-900">{item.cycleProgress}/10 galon</span>
+                              {item.availableFreeGalons > 0 ? (
+                                <span className="font-bold text-emerald-700">
+                                  Gratis {item.availableFreeGalons}×
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-slate-500">
+                                  Kurang {item.remainingToNextFree}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                              <div
+                                className={`h-full rounded-full transition-all ${
+                                  item.availableFreeGalons > 0 ? "bg-emerald-500" : "bg-sky-600"
+                                }`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="px-3 py-3.5 text-right font-semibold tabular-nums text-slate-800 whitespace-nowrap">
+                          {item.galonsWeek}
+                        </td>
+                        <td className="px-3 py-3.5 text-right font-semibold tabular-nums text-slate-800 whitespace-nowrap">
+                          {item.galonsMonth}
+                        </td>
+                        <td className="px-3 py-3.5 text-right font-semibold tabular-nums text-slate-900 whitespace-nowrap">
+                          {item.galonsYear}
+                        </td>
+
+                        <td className="px-4 py-3.5 text-right tabular-nums whitespace-nowrap">
+                          <p className="text-xs font-semibold text-slate-900">
+                            {item.paidGalonsAllTime} beli · {item.freeGalonsClaimed} gratis
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {formatRupiah(item.totalSpentAllTime)}
+                          </p>
+                        </td>
+
+                        <td className="px-5 py-3.5 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            {item.availableFreeGalons > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => triggerOrderFromLoyalty(item, true)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 whitespace-nowrap"
+                              >
+                                <Gift size={13} /> Klaim Gratis
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => triggerOrderFromLoyalty(item, false)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-sky-50 px-2.5 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-100 whitespace-nowrap"
+                            >
+                              <ShoppingBag size={13} /> Pesan
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : filteredCustomers.length === 0 ? (
           <div className="p-10 text-center">
             <Users size={26} className="mx-auto text-slate-400" />
             <p className="mt-2.5 text-sm font-semibold text-slate-900">
-              {customers.length === 0 ? "Belum ada data pelanggan" : "Pelanggan tidak ditemukan"}
+              {customers.length === 0 ? "Belum ada data pelanggan terdaftar" : "Pelanggan tidak ditemukan"}
             </p>
             <p className="mt-1 text-xs text-slate-500">
               {customers.length === 0
@@ -224,7 +477,7 @@ export function CustomersView({
             {customers.length === 0 && (
               <button
                 type="button"
-                onClick={openAddModal}
+                onClick={() => openAddModal()}
                 className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
               >
                 <Plus size={14} /> Tambah Pelanggan Pertama
@@ -233,20 +486,20 @@ export function CustomersView({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[780px] text-left text-sm">
+            <table className="w-full min-w-[820px] text-left text-sm">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/40 text-xs font-semibold text-slate-500">
                   <th className="px-5 py-3">Nama Pelanggan</th>
                   <th className="px-4 py-3">Nomor HP</th>
                   <th className="px-4 py-3">Alamat</th>
-                  <th className="px-4 py-3">Kategori</th>
+                  <th className="px-4 py-3">Promo 10+1</th>
                   <th className="px-4 py-3 text-right">Riwayat Order</th>
                   <th className="px-5 py-3 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {filteredCustomers.map((c) => {
-                  const st = statsByCustomer.get(c.id) ?? { count: 0, totalSpent: 0 };
+                  const loyalty = loyaltyByKey.get(getCustomerIdentityKey(c.name, c.phone));
                   const initial = c.name.trim().charAt(0).toUpperCase() || "P";
                   return (
                     <tr key={`${c.id}-${c.rowNumber}`} className="hover:bg-slate-50/80">
@@ -257,7 +510,10 @@ export function CustomersView({
                           </span>
                           <div>
                             <p className="font-semibold text-slate-900">{c.name}</p>
-                            {c.note && <p className="text-xs text-slate-500">{c.note}</p>}
+                            <p className="text-xs text-slate-500">
+                              {c.category}
+                              {c.note ? ` · ${c.note}` : ""}
+                            </p>
                           </div>
                         </div>
                       </td>
@@ -265,18 +521,41 @@ export function CustomersView({
                         {c.phone}
                       </td>
                       <td className="max-w-xs px-4 py-3.5 text-xs text-slate-600">{c.address}</td>
-                      <td className="px-4 py-3.5 text-xs font-medium text-slate-700 whitespace-nowrap">
-                        {c.category}
+                      <td className="px-4 py-3.5 text-xs tabular-nums">
+                        <p className="font-semibold text-slate-900">
+                          {loyalty?.cycleProgress ?? 0}/10 galon
+                        </p>
+                        {loyalty && loyalty.availableFreeGalons > 0 ? (
+                          <span className="text-[11px] font-bold text-emerald-700">
+                            Siap gratis {loyalty.availableFreeGalons}×
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-slate-500">
+                            Total {loyalty?.paidGalonsAllTime ?? 0} beli
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 text-right tabular-nums">
-                        <p className="text-xs font-semibold text-slate-900">{st.count}× order</p>
-                        <p className="text-[11px] text-slate-500">{formatRupiah(st.totalSpent)}</p>
+                        <p className="text-xs font-semibold text-slate-900">
+                          {loyalty?.totalOrders ?? 0}× order
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {formatRupiah(loyalty?.totalSpentAllTime ?? 0)}
+                        </p>
                       </td>
                       <td className="px-5 py-3.5 text-right">
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => onQuickOrder(c)}
+                            onClick={() =>
+                              onQuickOrder({
+                                id: c.id,
+                                name: c.name,
+                                phone: c.phone,
+                                address: c.address,
+                                note: c.note,
+                              })
+                            }
                             className="inline-flex items-center gap-1 rounded-lg bg-sky-50 px-2.5 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-100 whitespace-nowrap"
                           >
                             <ShoppingBag size={13} /> Pesan

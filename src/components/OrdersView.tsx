@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Check, MapPin, Minus, Package, Plus, RefreshCw, Search, Trash2, UserCheck } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Gift, MapPin, Minus, Package, Plus, RefreshCw, Search, Trash2, UserCheck } from "lucide-react";
 import {
   formatRupiah,
   type Customer,
@@ -7,12 +7,22 @@ import {
   type OrderStatus,
   type ProductItem,
 } from "../lib/googleSheets";
+import { computeCustomerLoyalty, isGalonProduct } from "../lib/loyalty";
+
+export type OrderPrefill = {
+  id?: number;
+  name: string;
+  phone: string;
+  address: string;
+  note?: string;
+  claimFreeOnly?: boolean;
+};
 
 type OrdersViewProps = {
   orders: Order[];
   products: ProductItem[];
   customers: Customer[];
-  prefillCustomer?: Customer | null;
+  prefillCustomer?: OrderPrefill | null;
   onClearPrefill?: () => void;
   loading: boolean;
   saving: boolean;
@@ -25,6 +35,7 @@ type OrdersViewProps = {
     address: string;
     product: string;
     quantity: number;
+    freeGalons: number;
     unitPrice: number;
     note: string;
   }) => void;
@@ -81,11 +92,17 @@ export function OrdersView({
   const [address, setAddress] = useState("");
   const [selectedProduct, setSelectedProduct] = useState(products[0]?.name ?? "");
   const [quantity, setQuantity] = useState(1);
+  const [freeGalons, setFreeGalons] = useState(0);
   const [note, setNote] = useState("");
   const [localError, setLocalError] = useState("");
 
   const [filter, setFilter] = useState<"semua" | OrderStatus>("semua");
   const [search, setSearch] = useState("");
+  const [expandedOrderKeys, setExpandedOrderKeys] = useState<Record<string, boolean>>({});
+
+  function toggleOrderExpand(key: string) {
+    setExpandedOrderKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+  }
 
   useEffect(() => {
     if (!selectedProduct && products[0]?.name) {
@@ -95,14 +112,23 @@ export function OrdersView({
 
   useEffect(() => {
     if (prefillCustomer) {
-      setSelectedCustomerId(String(prefillCustomer.id));
+      setSelectedCustomerId(prefillCustomer.id ? String(prefillCustomer.id) : "");
       setName(prefillCustomer.name);
       setPhone(prefillCustomer.phone);
       setAddress(prefillCustomer.address);
-      setNote(prefillCustomer.note);
+      setNote(prefillCustomer.note ?? "");
+      if (prefillCustomer.claimFreeOnly) {
+        const galonProduct = products.find((p) => isGalonProduct(p.name)) ?? products[0];
+        if (galonProduct) setSelectedProduct(galonProduct.name);
+        setQuantity(0);
+        setFreeGalons(1);
+      } else {
+        setQuantity(1);
+        setFreeGalons(0);
+      }
       onClearPrefill?.();
     }
-  }, [prefillCustomer, onClearPrefill]);
+  }, [prefillCustomer, onClearPrefill, products]);
 
   useEffect(() => {
     if (formSuccess) {
@@ -112,6 +138,7 @@ export function OrdersView({
       setAddress("");
       setNote("");
       setQuantity(1);
+      setFreeGalons(0);
       setSelectedProduct(products[0]?.name ?? "");
     }
   }, [formSuccess, products]);
@@ -120,6 +147,40 @@ export function OrdersView({
     () => products.find((p) => p.name === selectedProduct) ?? products[0] ?? null,
     [products, selectedProduct],
   );
+
+  const hasCustomerIdentifier = name.trim().length > 0 || phone.trim().length >= 6;
+  const customerLoyalty = useMemo(
+    () =>
+      hasCustomerIdentifier
+        ? computeCustomerLoyalty(orders, name, phone)
+        : null,
+    [hasCustomerIdentifier, orders, name, phone],
+  );
+
+  const currentPaidGalonQty =
+    activeProduct && isGalonProduct(activeProduct.name) ? quantity : 0;
+
+  const projectedPaidTotal = (customerLoyalty?.paidGalonsAllTime ?? 0) + currentPaidGalonQty;
+  const projectedFreeEarned = Math.floor(projectedPaidTotal / 10);
+  const projectedAvailableFree = Math.max(
+    0,
+    projectedFreeEarned - (customerLoyalty?.freeGalonsClaimed ?? 0),
+  );
+
+  useEffect(() => {
+    if (freeGalons > projectedAvailableFree) {
+      setFreeGalons(projectedAvailableFree);
+      if (projectedAvailableFree === 0 && quantity === 0) {
+        setQuantity(1);
+      }
+    }
+  }, [freeGalons, projectedAvailableFree, quantity]);
+
+  const projectedCycleMod = projectedPaidTotal % 10;
+  const projectedCycleBar =
+    projectedPaidTotal > 0 && projectedCycleMod === 0 && projectedAvailableFree > freeGalons
+      ? 10
+      : projectedCycleMod;
 
   const counts = useMemo(
     () => ({
@@ -167,18 +228,24 @@ export function OrdersView({
       setLocalError("Produk belum tersedia.");
       return;
     }
+    if (quantity === 0 && freeGalons === 0) {
+      setLocalError("Jumlah pesanan atau klaim galon gratis minimal 1.");
+      return;
+    }
     onSubmitOrder({
       name: name.trim(),
       phone: phone.trim(),
       address: address.trim(),
       product: activeProduct.name,
       quantity,
+      freeGalons,
       unitPrice: activeProduct.price,
       note: note.trim(),
     });
   }
 
   const displayedError = localError || formError;
+  const minQty = freeGalons > 0 ? 0 : 1;
 
   return (
     <div className="space-y-6">
@@ -187,11 +254,11 @@ export function OrdersView({
           Pesanan & Antrean Depot
         </h1>
         <p className="mt-1 text-sm text-slate-500">
-          Catat pesanan baru dan pantau progres pengisian hingga pengantaran ke pelanggan.
+          Catat pesanan baru, pantau akumulasi promo 10 Galon Gratis 1, dan kelola pengantaran.
         </p>
       </div>
 
-      <div className="grid items-start gap-6 lg:grid-cols-[400px_1fr]">
+      <div className="grid items-start gap-6 lg:grid-cols-[410px_1fr]">
         {/* Order Composer */}
         <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
           <h2 className="font-display text-base font-bold text-slate-900">Input Pesanan Baru</h2>
@@ -258,13 +325,13 @@ export function OrdersView({
             </label>
 
             <div>
-              <span className="mb-1.5 block text-xs font-semibold text-slate-700">Jumlah & Total</span>
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">Jumlah Beli & Total</span>
               <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     aria-label="Kurangi jumlah"
-                    onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                    onClick={() => setQuantity((q) => Math.max(minQty, q - 1))}
                     className="grid h-8 w-8 place-items-center rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
                   >
                     <Minus size={14} />
@@ -286,6 +353,81 @@ export function OrdersView({
                 </span>
               </div>
             </div>
+
+            {/* Live Loyalty 10+1 Card */}
+            {customerLoyalty && (
+              <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                    <Gift size={14} className="text-sky-600" />
+                    Akumulasi 10 Galon Gratis 1
+                  </span>
+                  <span className="font-mono text-xs font-bold tabular-nums text-sky-700">
+                    {projectedCycleBar}/10
+                  </span>
+                </div>
+
+                {/* 10-step visual progress */}
+                <div className="mt-2 grid grid-cols-10 gap-1" aria-label={`Progres ${projectedCycleBar} dari 10 galon`}>
+                  {Array.from({ length: 10 }, (_, idx) => {
+                    const filled = idx < projectedCycleBar;
+                    return (
+                      <span
+                        key={idx}
+                        className={`h-2 rounded-xs transition-colors ${
+                          filled ? "bg-sky-600" : "bg-sky-200/70"
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
+
+                <p className="mt-2 text-[11px] leading-relaxed text-slate-600 tabular-nums">
+                  Riwayat beli: <strong className="text-slate-900">{customerLoyalty.paidGalonsAllTime}</strong> galon
+                  {customerLoyalty.freeGalonsClaimed > 0 && ` · Sudah gratis ${customerLoyalty.freeGalonsClaimed}×`}
+                  {" · "}
+                  1M: <strong>{customerLoyalty.galonsWeek}</strong> · 1B: <strong>{customerLoyalty.galonsMonth}</strong> · 1T: <strong>{customerLoyalty.galonsYear}</strong>
+                </p>
+
+                {projectedAvailableFree > 0 ? (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2">
+                    <div>
+                      <p className="text-xs font-bold text-emerald-900 tabular-nums">
+                        Siap klaim {projectedAvailableFree} Galon Gratis
+                      </p>
+                      <p className="text-[11px] text-emerald-700">
+                        Setelah diklaim, hitungan ulang dari 1 lagi tanpa menghapus riwayat.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-label="Kurangi galon gratis"
+                        onClick={() => setFreeGalons((f) => Math.max(0, f - 1))}
+                        className="grid h-7 w-7 place-items-center rounded-md border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-100"
+                      >
+                        <Minus size={12} />
+                      </button>
+                      <span className="font-mono w-7 text-center text-xs font-bold tabular-nums text-emerald-950">
+                        +{freeGalons}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Tambah galon gratis"
+                        onClick={() => setFreeGalons((f) => Math.min(projectedAvailableFree, f + 1))}
+                        className="grid h-7 w-7 place-items-center rounded-md bg-emerald-600 text-white hover:bg-emerald-700"
+                      >
+                        <Plus size={12} />
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="mt-1.5 text-[11px] font-medium text-slate-600 tabular-nums">
+                    Kurang <strong className="text-slate-900">{10 - (projectedPaidTotal % 10)}</strong> galon lagi untuk dapat 1 galon gratis.
+                  </p>
+                )}
+              </div>
+            )}
 
             <label className="block">
               <span className="mb-1.5 block text-xs font-semibold text-slate-700">Alamat antar</span>
@@ -326,7 +468,7 @@ export function OrdersView({
               disabled={saving}
               className="w-full rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-60"
             >
-              {saving ? "Menyimpan pesanan…" : "Simpan Pesanan"}
+              {saving ? "Menyimpan pesanan…" : freeGalons > 0 ? `Simpan Pesanan (+${freeGalons} Gratis)` : "Simpan Pesanan"}
             </button>
           </form>
         </section>
@@ -390,86 +532,115 @@ export function OrdersView({
             )}
             {!loading &&
               visibleOrders.map((o) => {
+                const orderKey = `${o.id}-${o.rowNumber}`;
+                const isExpanded = Boolean(expandedOrderKeys[orderKey]);
                 const st = statusConfig[o.status];
                 return (
-                  <article key={`${o.id}-${o.rowNumber}`} className="p-5 transition-colors hover:bg-slate-50/70">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="font-semibold text-slate-900 [overflow-wrap:anywhere]">{o.name}</h3>
-                          <span className="font-mono text-xs text-slate-400 tabular-nums">#{o.id}</span>
-                        </div>
-                        <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-                          {formatTime(o.createdAt)} · {o.phone}
-                        </p>
-                      </div>
-                      <span className={`rounded-md px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${st.badgeClass}`}>
-                        {st.label}
+                  <article key={orderKey} className="transition-colors">
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      onClick={() => toggleOrderExpand(orderKey)}
+                      className={`flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-slate-50 ${
+                        isExpanded ? "bg-slate-50/80" : ""
+                      }`}
+                    >
+                      <span className="font-semibold text-slate-900 [overflow-wrap:anywhere]">
+                        {o.name}
                       </span>
-                    </div>
+                      <span className="shrink-0 text-slate-400">
+                        {isExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                      </span>
+                    </button>
 
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
-                      <p className="flex items-center gap-2 font-medium text-slate-800">
-                        <Package size={15} className="shrink-0 text-sky-600" />
-                        <span>
-                          {o.product} × <strong className="tabular-nums">{o.quantity}</strong>
-                        </span>
-                      </p>
-                      {o.total > 0 && (
-                        <span className="font-semibold tabular-nums text-slate-900">
-                          {formatRupiah(o.total)}
-                        </span>
-                      )}
-                    </div>
-
-                    <p className="mt-1.5 flex items-start gap-2 text-xs text-slate-500">
-                      <MapPin size={14} className="mt-0.5 shrink-0 text-slate-400" />
-                      <span className="[overflow-wrap:anywhere]">{o.address}</span>
-                    </p>
-                    {o.note && (
-                      <p className="mt-1 text-xs text-slate-500">
-                        Catatan: <span className="text-slate-700 [overflow-wrap:anywhere]">{o.note}</span>
-                      </p>
-                    )}
-
-                    <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <div className="flex flex-wrap gap-2">
-                        {o.status === "baru" && (
-                          <button
-                            type="button"
-                            disabled={updatingId === o.id}
-                            onClick={() => onUpdateStatus(o, "diproses")}
-                            className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
-                          >
-                            Mulai proses
-                          </button>
-                        )}
-                        {o.status === "diproses" && (
-                          <button
-                            type="button"
-                            disabled={updatingId === o.id}
-                            onClick={() => onUpdateStatus(o, "selesai")}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
-                          >
-                            <Check size={14} /> Tandai selesai
-                          </button>
-                        )}
-                        {o.status === "selesai" && (
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
-                            <Check size={14} /> Selesai diantar
+                    {isExpanded && (
+                      <div className="border-t border-slate-100 bg-slate-50/40 px-5 pt-3.5 pb-5">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+                            <span className="font-mono font-semibold text-slate-500">#{o.id}</span>
+                            <span>·</span>
+                            <span>{formatTime(o.createdAt)}</span>
+                            <span>·</span>
+                            <span>{o.phone}</span>
+                          </div>
+                          <span className={`rounded-md px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${st.badgeClass}`}>
+                            {st.label}
                           </span>
+                        </div>
+
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+                          <div className="flex flex-wrap items-center gap-2 font-medium text-slate-800">
+                            <Package size={15} className="shrink-0 text-sky-600" />
+                            <span>
+                              {o.quantity > 0 ? (
+                                <>
+                                  {o.product} × <strong className="tabular-nums">{o.quantity}</strong>
+                                </>
+                              ) : (
+                                <span>Klaim Promo Galon</span>
+                              )}
+                            </span>
+                            {o.freeGalons > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
+                                <Gift size={12} /> +{o.freeGalons} Gratis
+                              </span>
+                            )}
+                          </div>
+                          <span className="font-semibold tabular-nums text-slate-900">
+                            {o.total > 0 ? formatRupiah(o.total) : "Rp 0 (Gratis)"}
+                          </span>
+                        </div>
+
+                        <p className="mt-1.5 flex items-start gap-2 text-xs text-slate-500">
+                          <MapPin size={14} className="mt-0.5 shrink-0 text-slate-400" />
+                          <span className="[overflow-wrap:anywhere]">{o.address}</span>
+                        </p>
+                        {o.note && (
+                          <p className="mt-1 text-xs text-slate-500">
+                            Catatan: <span className="text-slate-700 [overflow-wrap:anywhere]">{o.note}</span>
+                          </p>
                         )}
+
+                        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <div className="flex flex-wrap gap-2">
+                            {o.status === "baru" && (
+                              <button
+                                type="button"
+                                disabled={updatingId === o.id}
+                                onClick={() => onUpdateStatus(o, "diproses")}
+                                className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                              >
+                                Mulai proses
+                              </button>
+                            )}
+                            {o.status === "diproses" && (
+                              <button
+                                type="button"
+                                disabled={updatingId === o.id}
+                                onClick={() => onUpdateStatus(o, "selesai")}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                              >
+                                <Check size={14} /> Tandai selesai
+                              </button>
+                            )}
+                            {o.status === "selesai" && (
+                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                                <Check size={14} /> Selesai diantar
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteOrder(o)}
+                            title="Hapus pesanan dari Google Sheet"
+                            aria-label={`Hapus pesanan ${o.name}`}
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteOrder(o)}
-                        title="Hapus pesanan dari Google Sheet"
-                        aria-label={`Hapus pesanan ${o.name}`}
-                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
+                    )}
                   </article>
                 );
               })}

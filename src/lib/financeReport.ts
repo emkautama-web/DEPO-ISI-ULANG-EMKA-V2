@@ -1,6 +1,6 @@
 import type { FinanceEntry, Order } from "./googleSheets";
 
-export type ReportPeriod = "harian" | "mingguan" | "bulanan";
+export type ReportPeriod = "harian" | "mingguan" | "bulanan" | "tahunan";
 
 export type UnifiedLedgerRow = {
   key: string;
@@ -43,10 +43,14 @@ export function getCurrentMonthKey(): string {
   return getTodayDateKey().slice(0, 7);
 }
 
+export function getCurrentYearKey(): string {
+  return getTodayDateKey().slice(0, 4);
+}
+
 export function getStartOfIsoWeek(dateKey: string): string {
   const [y, m, d] = dateKey.split("-").map(Number);
   const dt = new Date(y, (m || 1) - 1, d || 1);
-  const dayOfWeek = dt.getDay(); // 0=Sun..6=Sat
+  const dayOfWeek = dt.getDay();
   const diffToMon = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
   dt.setDate(dt.getDate() + diffToMon);
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
@@ -87,6 +91,21 @@ export function formatMonthId(monthKey: string): string {
   }).format(dt);
 }
 
+const MONTH_SHORT_NAMES = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "Mei",
+  "Jun",
+  "Jul",
+  "Agu",
+  "Sep",
+  "Okt",
+  "Nov",
+  "Des",
+];
+
 export function buildUnifiedLedger(
   orders: Order[],
   financeEntries: FinanceEntry[],
@@ -97,6 +116,7 @@ export function buildUnifiedLedger(
   for (const order of orders) {
     if (onlyCompletedOrders && order.status !== "selesai") continue;
     const date = toLocalDateKey(order.createdAt);
+    const freeTag = order.freeGalons > 0 ? ` + ${order.freeGalons} Gratis` : "";
     rows.push({
       key: `order-${order.id}-${order.rowNumber}`,
       date,
@@ -104,7 +124,7 @@ export function buildUnifiedLedger(
       source: "Pesanan",
       type: "Pemasukan",
       category: order.product,
-      description: `${order.name} (${order.quantity}× ${order.product})`,
+      description: `${order.name} (${order.quantity}× ${order.product}${freeTag})`,
       amount: order.total,
       statusLabel:
         order.status === "baru"
@@ -138,6 +158,7 @@ export function computePeriodBreakdown(
   period: ReportPeriod,
   selectedDate: string,
   selectedMonth: string,
+  selectedYear: string = getCurrentYearKey(),
 ): {
   periodLabel: string;
   filteredRows: UnifiedLedgerRow[];
@@ -156,7 +177,6 @@ export function computePeriodBreakdown(
   if (period === "harian") {
     periodLabel = `Laporan Harian · ${formatDateId(selectedDate)}`;
     filteredRows = ledger.filter((r) => r.date === selectedDate);
-    // Show last 7 days ending on selectedDate for comparison chart
     for (let i = 6; i >= 0; i--) {
       const k = addDays(selectedDate, -i);
       bucketsMap.set(k, {
@@ -217,11 +237,10 @@ export function computePeriodBreakdown(
       }
       b.net = b.orderIncome + b.otherIncome - b.expense;
     }
-  } else {
+  } else if (period === "bulanan") {
     periodLabel = `Laporan Bulanan · ${formatMonthId(selectedMonth)}`;
     filteredRows = ledger.filter((r) => r.date.startsWith(selectedMonth));
 
-    // Group into Weeks 1-5 of the selected month
     for (let w = 1; w <= 5; w++) {
       const k = `W${w}`;
       bucketsMap.set(k, {
@@ -238,6 +257,38 @@ export function computePeriodBreakdown(
       const dayNum = Number(row.date.slice(8, 10)) || 1;
       const weekIdx = Math.min(5, Math.ceil(dayNum / 7));
       const b = bucketsMap.get(`W${weekIdx}`)!;
+      if (row.type === "Pemasukan") {
+        if (row.source === "Pesanan") {
+          b.orderIncome += row.amount;
+          b.orderCount += 1;
+        } else {
+          b.otherIncome += row.amount;
+        }
+      } else {
+        b.expense += row.amount;
+      }
+      b.net = b.orderIncome + b.otherIncome - b.expense;
+    }
+  } else {
+    periodLabel = `Laporan Tahunan · Tahun ${selectedYear}`;
+    filteredRows = ledger.filter((r) => r.date.startsWith(selectedYear));
+
+    for (let m = 1; m <= 12; m++) {
+      const mm = String(m).padStart(2, "0");
+      bucketsMap.set(mm, {
+        bucketKey: mm,
+        label: MONTH_SHORT_NAMES[m - 1]!,
+        orderIncome: 0,
+        otherIncome: 0,
+        expense: 0,
+        net: 0,
+        orderCount: 0,
+      });
+    }
+    for (const row of filteredRows) {
+      const mm = row.date.slice(5, 7);
+      const b = bucketsMap.get(mm);
+      if (!b) continue;
       if (row.type === "Pemasukan") {
         if (row.source === "Pesanan") {
           b.orderIncome += row.amount;

@@ -1,12 +1,14 @@
 import React, { useMemo, useState } from "react";
-import { Download, Plus, Receipt, Trash2, TrendingDown, TrendingUp, Wallet, X } from "lucide-react";
+import { Download, Droplets, Plus, Receipt, Trash2, TrendingDown, TrendingUp, Wallet, X } from "lucide-react";
 import {
   buildUnifiedLedger,
   computePeriodBreakdown,
   downloadCsvReport,
   formatDateId,
   getCurrentMonthKey,
+  getCurrentYearKey,
   getTodayDateKey,
+  toLocalDateKey,
   type ReportPeriod,
 } from "../lib/financeReport";
 import {
@@ -18,6 +20,7 @@ import {
   type FinanceType,
   type Order,
 } from "../lib/googleSheets";
+import { computeGlobalGalonStats } from "../lib/loyalty";
 import { CashflowChart } from "./CashflowChart";
 
 type FinanceViewProps = {
@@ -46,6 +49,7 @@ export function FinanceView({
   const [period, setPeriod] = useState<ReportPeriod>("harian");
   const [selectedDate, setSelectedDate] = useState(getTodayDateKey);
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthKey);
+  const [selectedYear, setSelectedYear] = useState(getCurrentYearKey);
   const [onlyCompletedOrders, setOnlyCompletedOrders] = useState(false);
 
   const [showAddModal, setShowAddModal] = useState(false);
@@ -56,14 +60,27 @@ export function FinanceView({
   const [entryAmount, setEntryAmount] = useState("");
   const [formError, setFormError] = useState("");
 
+  const availableYears = useMemo(() => {
+    const years = new Set<string>([getCurrentYearKey()]);
+    for (const o of orders) {
+      years.add(toLocalDateKey(o.createdAt).slice(0, 4));
+    }
+    for (const f of financeEntries) {
+      years.add(toLocalDateKey(f.date).slice(0, 4));
+    }
+    return Array.from(years).sort((a, b) => (b > a ? 1 : -1));
+  }, [orders, financeEntries]);
+
+  const globalGalon = useMemo(() => computeGlobalGalonStats(orders), [orders]);
+
   const ledger = useMemo(
     () => buildUnifiedLedger(orders, financeEntries, onlyCompletedOrders),
     [orders, financeEntries, onlyCompletedOrders],
   );
 
   const report = useMemo(
-    () => computePeriodBreakdown(ledger, period, selectedDate, selectedMonth),
-    [ledger, period, selectedDate, selectedMonth],
+    () => computePeriodBreakdown(ledger, period, selectedDate, selectedMonth, selectedYear),
+    [ledger, period, selectedDate, selectedMonth, selectedYear],
   );
 
   const chartSeries = useMemo(
@@ -114,7 +131,12 @@ export function FinanceView({
   }
 
   function handleExportCsv() {
-    const suffix = period === "bulanan" ? selectedMonth : selectedDate;
+    const suffix =
+      period === "tahunan"
+        ? selectedYear
+        : period === "bulanan"
+          ? selectedMonth
+          : selectedDate;
     downloadCsvReport(`laporan-keuangan-${period}-${suffix}.csv`, report.filteredRows);
   }
 
@@ -167,12 +189,13 @@ export function FinanceView({
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-5 py-3.5">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex rounded-lg bg-slate-100 p-1">
+          <div className="inline-flex flex-wrap rounded-lg bg-slate-100 p-1">
             {(
               [
                 { key: "harian", label: "Harian" },
                 { key: "mingguan", label: "Mingguan" },
                 { key: "bulanan", label: "Bulanan" },
+                { key: "tahunan", label: "Tahunan" },
               ] as Array<{ key: ReportPeriod; label: string }>
             ).map((tab) => (
               <button
@@ -190,7 +213,19 @@ export function FinanceView({
             ))}
           </div>
 
-          {period === "bulanan" ? (
+          {period === "tahunan" ? (
+            <select
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(e.target.value)}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold tabular-nums outline-none focus:border-sky-600 focus:bg-white"
+            >
+              {availableYears.map((yr) => (
+                <option key={yr} value={yr}>
+                  Tahun {yr}
+                </option>
+              ))}
+            </select>
+          ) : period === "bulanan" ? (
             <input
               type="month"
               value={selectedMonth}
@@ -298,7 +333,9 @@ export function FinanceView({
                   ? "Perbandingan 7 hari hingga tanggal dipilih"
                   : period === "mingguan"
                     ? "Rekap Senin sampai Minggu"
-                    : "Rekap Minggu 1 sampai Minggu 5 bulan ini"}
+                    : period === "bulanan"
+                      ? "Rekap Minggu 1 sampai Minggu 5 bulan ini"
+                      : `Rekap Jan sampai Des tahun ${selectedYear}`}
               </p>
             </div>
             <div className="flex items-center gap-3 text-xs font-medium text-slate-600">
@@ -353,6 +390,45 @@ export function FinanceView({
           </div>
         </section>
       </div>
+
+      {/* Global Galon Volume & Promo 10+1 Summary */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-900">
+              Rekap Pembelian & Penggunaan Galon (Semua Pelanggan)
+            </h2>
+            <p className="text-xs text-slate-500">
+              Riwayat galon terjual dan promo 10+1 gratis tersimpan permanen tanpa terhapus saat siklus promo berulang
+            </p>
+          </div>
+          <Droplets size={18} className="text-sky-600" />
+        </div>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {(
+            [
+              { label: "1 Minggu Terakhir", data: globalGalon.week },
+              { label: "1 Bulan Ini", data: globalGalon.month },
+              { label: "1 Tahun Ini", data: globalGalon.year },
+              { label: "Total Keseluruhan", data: globalGalon.allTime },
+            ] as const
+          ).map((item) => (
+            <div key={item.label} className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
+              <p className="text-xs font-semibold text-slate-500">{item.label}</p>
+              <p className="font-display mt-1.5 text-xl font-extrabold tabular-nums text-slate-900">
+                {item.data.paid + item.data.free} galon
+              </p>
+              <p className="mt-1 text-xs text-slate-600 tabular-nums">
+                Beli <strong className="text-slate-900">{item.data.paid}</strong> · Gratis{" "}
+                <strong className="text-emerald-700">{item.data.free}</strong>
+              </p>
+              <p className="mt-0.5 text-[11px] font-medium text-slate-500 tabular-nums">
+                Omzet galon: {formatRupiah(item.data.revenue)}
+              </p>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* Transaction Ledger */}
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">

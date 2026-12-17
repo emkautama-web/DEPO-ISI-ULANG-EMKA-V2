@@ -12,6 +12,7 @@ export type Order = {
   address: string;
   product: string;
   quantity: number;
+  freeGalons: number;
   total: number;
   note: string;
   status: OrderStatus;
@@ -278,8 +279,8 @@ export async function createDatabaseSpreadsheet(token: string): Promise<SheetDat
         valueInputOption: "USER_ENTERED",
         data: [
           {
-            range: `${ORDERS_TAB_NAME}!A1:J1`,
-            values: [["ID", "Waktu", "Nama", "Nomor HP", "Produk", "Jumlah", "Total", "Alamat", "Catatan", "Status"]],
+            range: `${ORDERS_TAB_NAME}!A1:K1`,
+            values: [["ID", "Waktu", "Nama", "Nomor HP", "Produk", "Jumlah", "Total", "Alamat", "Catatan", "Status", "Galon Gratis"]],
           },
           {
             range: `${PRODUCTS_TAB_NAME}!A1:D6`,
@@ -344,9 +345,20 @@ export async function ensureDatabaseTabs(
   const batchData: Array<{ range: string; values: unknown[][] }> = [];
   if (!existingTitles.has(ORDERS_TAB_NAME)) {
     batchData.push({
-      range: `${ORDERS_TAB_NAME}!A1:J1`,
-      values: [["ID", "Waktu", "Nama", "Nomor HP", "Produk", "Jumlah", "Total", "Alamat", "Catatan", "Status"]],
+      range: `${ORDERS_TAB_NAME}!A1:K1`,
+      values: [["ID", "Waktu", "Nama", "Nomor HP", "Produk", "Jumlah", "Total", "Alamat", "Catatan", "Status", "Galon Gratis"]],
     });
+  } else {
+    const kHeaderRes = await googleFetch<{ values?: string[][] }>(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(quoteSheetRange(ORDERS_TAB_NAME, "K1"))}`,
+      token,
+    ).catch(() => null);
+    if (!kHeaderRes?.values?.[0]?.[0]?.trim()) {
+      batchData.push({
+        range: `${ORDERS_TAB_NAME}!K1`,
+        values: [["Galon Gratis"]],
+      });
+    }
   }
   if (!existingTitles.has(PRODUCTS_TAB_NAME)) {
     batchData.push({
@@ -451,7 +463,7 @@ export async function loadSpreadsheetDatabase(
   ].filter((tab) => !sheetTitles.includes(tab));
 
   const rangeSpecs: Array<{ key: "orders" | "products" | "customers" | "finance"; range: string }> = [
-    { key: "orders", range: quoteSheetRange(ordersSheetTitle, "A2:J") },
+    { key: "orders", range: quoteSheetRange(ordersSheetTitle, "A2:K") },
   ];
   if (productsSheetTitle) {
     rangeSpecs.push({ key: "products", range: quoteSheetRange(productsSheetTitle, "A2:D") });
@@ -482,6 +494,9 @@ export async function loadSpreadsheetDatabase(
     const address = (row[7] ?? "").trim();
     if (!name && !phone && !product && !address) return;
 
+    const freeGalons = Math.max(0, parseNumber(row[10], 0));
+    const parsedQty = parseNumber(row[5], freeGalons > 0 ? 0 : 1);
+
     orders.push({
       id: parseNumber(row[0], index + 1),
       rowNumber: index + 2,
@@ -489,7 +504,8 @@ export async function loadSpreadsheetDatabase(
       name,
       phone,
       product,
-      quantity: Math.max(1, parseNumber(row[5], 1)),
+      quantity: Math.max(0, parsedQty),
+      freeGalons,
       total: Math.max(0, parseNumber(row[6], 0)),
       address,
       note: (row[8] ?? "").trim(),
@@ -591,15 +607,17 @@ export async function appendOrderToSheet(
     address: string;
     product: string;
     quantity: number;
+    freeGalons?: number;
     unitPrice: number;
     note: string;
   },
 ): Promise<Order> {
   const nextId = existingOrders.reduce((max, o) => Math.max(max, o.id), 0) + 1;
   const createdAt = new Date().toISOString();
+  const freeGalons = Math.max(0, input.freeGalons ?? 0);
   const total = input.unitPrice * input.quantity;
 
-  const range = encodeURIComponent(quoteSheetRange(ordersSheetTitle, "A:J"));
+  const range = encodeURIComponent(quoteSheetRange(ordersSheetTitle, "A:K"));
   const res = await googleFetch<AppendResponse>(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
     token,
@@ -618,6 +636,7 @@ export async function appendOrderToSheet(
             input.address,
             input.note,
             "baru",
+            freeGalons,
           ],
         ],
       }),
@@ -636,6 +655,7 @@ export async function appendOrderToSheet(
     address: input.address,
     product: input.product,
     quantity: input.quantity,
+    freeGalons,
     total,
     note: input.note,
     status: "baru",

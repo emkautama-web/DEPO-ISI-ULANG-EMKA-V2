@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { ArrowRight, Check, Clock, Package, Plus, TrendingUp, Users, Wallet } from "lucide-react";
+import { ArrowRight, Check, Clock, Droplets, Gift, Package, Plus, TrendingUp, Users, Wallet } from "lucide-react";
 import {
   addDays,
   buildUnifiedLedger,
@@ -17,6 +17,7 @@ import {
   type OrderStatus,
   type ProductItem,
 } from "../lib/googleSheets";
+import { computeAllCustomersLoyalty, computeGlobalGalonStats } from "../lib/loyalty";
 import { CashflowChart } from "./CashflowChart";
 
 export type AppPage = "dashboard" | "orders" | "customers" | "products" | "finance" | "settings";
@@ -132,6 +133,21 @@ export function DashboardView({
     return { list, maxRev };
   }, [orders, products]);
 
+  const galonStats = useMemo(() => computeGlobalGalonStats(orders), [orders]);
+
+  const promoSummary = useMemo(() => {
+    const all = computeAllCustomersLoyalty(orders, customers);
+    let customerCount = 0;
+    let totalFree = 0;
+    for (const item of all) {
+      if (item.availableFreeGalons > 0) {
+        customerCount += 1;
+        totalFree += item.availableFreeGalons;
+      }
+    }
+    return { customerCount, totalFree, totalTrackedCustomers: all.length };
+  }, [orders, customers]);
+
   return (
     <div className="space-y-6">
       {/* Page Title & Quick Actions */}
@@ -230,6 +246,65 @@ export function DashboardView({
           </p>
         </div>
       </div>
+
+      {/* 1W / 1M / 1Y Galon Volume & Promo 10+1 */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Droplets size={17} className="text-sky-600" />
+            <h2 className="font-display text-sm font-bold text-slate-900">
+              Statistik Galon & Promo 10 Galon Gratis 1
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate("customers")}
+            className="text-xs font-semibold text-sky-600 hover:text-sky-700 hover:underline whitespace-nowrap"
+          >
+            Pantau akumulasi pelanggan →
+          </button>
+        </div>
+        <div className="mt-3.5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-4 py-3">
+            <p className="text-[11px] font-semibold text-slate-500">1 Minggu Terakhir</p>
+            <p className="font-display mt-1 text-lg font-extrabold tabular-nums text-slate-900">
+              {galonStats.week.paid + galonStats.week.free} galon
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {galonStats.week.paid} beli · {galonStats.week.free} gratis
+            </p>
+          </div>
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-4 py-3">
+            <p className="text-[11px] font-semibold text-slate-500">1 Bulan Ini</p>
+            <p className="font-display mt-1 text-lg font-extrabold tabular-nums text-slate-900">
+              {galonStats.month.paid + galonStats.month.free} galon
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {galonStats.month.paid} beli · {galonStats.month.free} gratis
+            </p>
+          </div>
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-4 py-3">
+            <p className="text-[11px] font-semibold text-slate-500">1 Tahun Ini</p>
+            <p className="font-display mt-1 text-lg font-extrabold tabular-nums text-sky-700">
+              {galonStats.year.paid + galonStats.year.free} galon
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              {galonStats.year.paid} beli · {galonStats.year.free} gratis
+            </p>
+          </div>
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-3">
+            <p className="flex items-center gap-1 text-[11px] font-semibold text-emerald-800">
+              <Gift size={12} /> Siap Klaim Gratis
+            </p>
+            <p className="font-display mt-1 text-lg font-extrabold tabular-nums text-emerald-900">
+              {promoSummary.totalFree} galon gratis
+            </p>
+            <p className="text-[11px] text-emerald-700 tabular-nums">
+              {promoSummary.customerCount} dari {promoSummary.totalTrackedCustomers} pelanggan
+            </p>
+          </div>
+        </div>
+      </section>
 
       {/* Main Analytics Split */}
       <div className="grid gap-6 lg:grid-cols-[1.35fr_0.65fr]">
@@ -354,7 +429,18 @@ export function DashboardView({
                       </td>
                       <td className="px-4 py-3.5">
                         <p className="font-medium text-slate-900">
-                          {o.product} × <span className="tabular-nums font-semibold">{o.quantity}</span>
+                          {o.quantity > 0 ? (
+                            <>
+                              {o.product} × <span className="tabular-nums font-semibold">{o.quantity}</span>
+                            </>
+                          ) : (
+                            <span>Klaim Promo Galon</span>
+                          )}
+                          {o.freeGalons > 0 && (
+                            <span className="ml-2 inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 tabular-nums">
+                              +{o.freeGalons} Gratis
+                            </span>
+                          )}
                         </p>
                         <p className="max-w-xs truncate text-xs text-slate-500">{o.address}</p>
                       </td>
